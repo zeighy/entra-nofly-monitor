@@ -78,6 +78,9 @@ try {
     $insertStmt = $db->prepare(
         "INSERT IGNORE INTO user_auth_devices (user_id, device_id, display_name, device_type) VALUES (?, ?, ?, ?)"
     );
+    $restoreStmt = $db->prepare(
+        "INSERT IGNORE INTO user_auth_devices SELECT * FROM user_auth_devices_backup WHERE user_id = ?"
+    );
 
     $userCount = 0;
     $totalDevices = 0;
@@ -92,7 +95,10 @@ try {
         $authMethods = $graphHelper->getAuthMethodsForUser($userId);
 
         if ($authMethods === null) {
-            write_log("  [ERROR] Failed to fetch auth methods for this user; no baseline saved.\n");
+            // Keep the user's previous baseline; an empty snapshot would make the next
+            // run report every one of their devices as newly added.
+            $restoreStmt->execute([$userId]);
+            write_log("  [ERROR] Failed to fetch auth methods for this user; restored " . $restoreStmt->rowCount() . " device(s) from backup.\n");
             continue;
         }
         if (empty($authMethods)) {

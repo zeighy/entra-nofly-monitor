@@ -108,7 +108,8 @@ if (isset($_GET['logout'])) {
 if ($auth->check()) {
     // --- Handle Whitelist, Export, and Reprocess Actions via POST ---
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-        if (!hash_equals($_SESSION['csrf_token'], (string)($_POST['csrf_token'] ?? ''))) {
+        $postedToken = $_POST['csrf_token'] ?? null;
+        if (!is_string($postedToken) || !hash_equals($_SESSION['csrf_token'], $postedToken)) {
             $_SESSION['info_message'] = "Error: Your session form token was invalid. Please try again.";
             header('Location: ' . BASE_PATH);
             exit;
@@ -231,16 +232,16 @@ if ($auth->check()) {
                      header('Location: ' . BASE_PATH);
                      exit;
                 }
-        }
-        $logFile = $logDir . '/manual_' . date('Ymd-His') . '.log';
-        $phpPath = trim(shell_exec('which php84'));
-        if (empty($phpPath)) { $phpPath = trim(shell_exec('which php')); }
-        if (empty($phpPath)) { $phpPath = '/usr/bin/php84'; }
-        $scriptPath = __DIR__ . '/../run_background_task.php';
-        shell_exec($phpPath . " " . $scriptPath . " > " . escapeshellarg($logFile) . " 2>&1 &");
-        $_SESSION['info_message'] = "Background process triggered. Output is being logged to: " . basename($logFile);
-        header('Location: ' . BASE_PATH);
-        exit;
+            }
+            $logFile = $logDir . '/manual_' . date('Ymd-His') . '.log';
+            $phpPath = trim(shell_exec('which php84'));
+            if (empty($phpPath)) { $phpPath = trim(shell_exec('which php')); }
+            if (empty($phpPath)) { $phpPath = '/usr/bin/php84'; }
+            $scriptPath = __DIR__ . '/../run_background_task.php';
+            shell_exec($phpPath . " " . $scriptPath . " > " . escapeshellarg($logFile) . " 2>&1 &");
+            $_SESSION['info_message'] = "Background process triggered. Output is being logged to: " . basename($logFile);
+            header('Location: ' . BASE_PATH);
+            exit;
         }
     }
 
@@ -250,6 +251,8 @@ if ($auth->check()) {
     $logsStmt = $db->query("SELECT * FROM login_logs WHERE login_time >= NOW() - INTERVAL 1 DAY ORDER BY login_time DESC");
     $whitelistStmt = $db->query("SELECT * FROM ip_whitelist ORDER BY created_at DESC");
 }
+// The old template placeholder is rejected by the API, so don't present it as a live token.
+$apiTokenActive = !empty($_ENV['API_TOKEN']) && $_ENV['API_TOKEN'] !== 'your_secure_api_token_here';
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -288,7 +291,7 @@ if ($auth->check()) {
                 <div class="action-bar">
                     <div style="background:#f1f5f9; padding: 8px 12px; border-radius: 4px; font-size: 0.9em; border: 1px solid #cbd5e1; margin-right: auto; display: flex; align-items: center; gap: 10px;">
                         <strong>API Token:</strong>
-                        <?php if (!empty($_ENV['API_TOKEN'])): ?>
+                        <?php if ($apiTokenActive): ?>
                             <code style="background:#e2e8f0; padding: 2px 6px; border-radius: 3px; user-select: all;"><?= htmlspecialchars($_ENV['API_TOKEN']) ?></code>
                         <?php else: ?>
                             <span style="color: #64748b; font-style: italic;">Not generated</span>
@@ -296,7 +299,7 @@ if ($auth->check()) {
                         <form method="POST" action="<?= BASE_PATH ?>" style="margin: 0; display: inline-block;">
                             <?= csrf_field() ?>
                             <button type="submit" name="generate_api_token" style="padding: 4px 8px; font-size: 0.85em; background: #3b82f6; border: none; color: white; border-radius: 3px; cursor: pointer;">
-                                <?= empty($_ENV['API_TOKEN']) ? 'Generate' : 'Regenerate' ?>
+                                <?= $apiTokenActive ? 'Regenerate' : 'Generate' ?>
                             </button>
                         </form>
                     </div>
