@@ -78,8 +78,12 @@ try {
     $insertStmt = $db->prepare(
         "INSERT IGNORE INTO user_auth_devices (user_id, device_id, display_name, device_type) VALUES (?, ?, ?, ?)"
     );
+    // Leave out `id`: TRUNCATE reset AUTO_INCREMENT, so old ids can collide with rows
+    // inserted earlier in this run and INSERT IGNORE would silently drop them.
     $restoreStmt = $db->prepare(
-        "INSERT IGNORE INTO user_auth_devices SELECT * FROM user_auth_devices_backup WHERE user_id = ?"
+        "INSERT IGNORE INTO user_auth_devices (user_id, device_id, display_name, device_type, last_seen)
+         SELECT user_id, device_id, display_name, device_type, last_seen
+         FROM user_auth_devices_backup WHERE user_id = ?"
     );
 
     $userCount = 0;
