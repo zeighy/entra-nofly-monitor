@@ -159,6 +159,12 @@ class LogProcessor {
     private function checkForDeviceChanges(string $userId, string $userPrincipalName): array {
         $newIncidents = [];
         $currentMethodsRaw = $this->graphHelper->getAuthMethodsForUser($userId);
+        if ($currentMethodsRaw === null) {
+            // The Graph lookup failed. Treating that as "no devices" would flag every
+            // known device as removed and wipe the saved snapshot, so skip this user.
+            echo "  [WARN] Could not fetch auth methods for $userPrincipalName; skipping device check.\n";
+            return $newIncidents;
+        }
         $knownMethods = $this->getKnownDevicesForUser($userId);
 
         $currentMethods = [];

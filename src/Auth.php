@@ -21,7 +21,8 @@ class Auth {
         $user = $stmt->fetch();
 
         if ($user && password_verify($password, $user['password_hash'])) {
-            // This sets the session variable correctly.
+            // Issue a fresh session id to prevent session fixation.
+            session_regenerate_id(true);
             $_SESSION['admin_id'] = $user['id'];
             $_SESSION['admin_username'] = $user['username'];
             return true;

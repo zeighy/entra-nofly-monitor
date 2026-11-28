@@ -91,6 +91,10 @@ try {
 
         $authMethods = $graphHelper->getAuthMethodsForUser($userId);
 
+        if ($authMethods === null) {
+            write_log("  [ERROR] Failed to fetch auth methods for this user; no baseline saved.\n");
+            continue;
+        }
         if (empty($authMethods)) {
             write_log("  No auth methods found for this user.\n");
             continue;

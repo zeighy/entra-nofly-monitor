@@ -66,7 +66,13 @@ class Mailer {
 
             // --- Build the Consolidated Email Body ---
             $totalIncidents = count($incidents);
-            $uniqueUsers = count(array_unique(array_column(array_column($incidents, 'current_log'), 'user_principal_name')));
+            $affectedUsers = [];
+            foreach ($incidents as $incident) {
+                $affectedUsers[] = $incident['type'] === 'auth_device_change'
+                    ? $incident['user']
+                    : $incident['current_log']['user_principal_name'];
+            }
+            $uniqueUsers = count(array_unique(array_map('strtolower', $affectedUsers)));
             $incidentTypes = array_column($incidents, 'type');
             $impossibleTravelCount = array_count_values($incidentTypes)['impossible_travel'] ?? 0;
             $regionChangeCount = array_count_values($incidentTypes)['region_change'] ?? 0;
@@ -98,6 +104,7 @@ class Mailer {
             $body .= "<h2 style=\"margin-top: 0; color: #0f2027; text-transform: uppercase; font-size: 18px; border-bottom: 2px solid #f0f2f5; padding-bottom: 15px;\">Incident Details</h2>";
 
             // --- Display Travel and Region incidents first ---
+            $alertsToRecord = [];
             foreach ($travelRegionIncidents as $index => $incident) {
                 $currentLog = $incident['current_log'];
                 $previousLog = $incident['previous_log'];
@@ -139,8 +146,7 @@ class Mailer {
                 $body .= "</div>"; // End padding div
                 $body .= "</div>"; // End incident border div
 
-                $logStmt = $db->prepare("INSERT INTO email_alerts (alert_log_id, compared_log_id, alert_type) VALUES (?, ?, ?)");
-                $logStmt->execute([$currentLog['id'], $previousLog['id'], $incident['type']]);
+                $alertsToRecord[] = [$currentLog['id'], $previousLog['id'], $incident['type']];
             }
 
             // --- Display consolidated device changes at the bottom ---
@@ -180,6 +186,12 @@ class Mailer {
             $mail->Body    = $body;
 
             $mail->send();
+
+            // Only record alerts once the email has actually gone out.
+            $logStmt = $db->prepare("INSERT INTO email_alerts (alert_log_id, compared_log_id, alert_type) VALUES (?, ?, ?)");
+            foreach ($alertsToRecord as $alertRow) {
+                $logStmt->execute($alertRow);
+            }
         } catch (Exception $e) {
             error_log("Mailer Error: {$mail->ErrorInfo}");
         }
@@ -197,8 +209,9 @@ class Mailer {
         }
 
         // Check if user alerts are disabled for this email address
-        $disabledUsers = $_ENV['DISABLED_USER_ALERTS'] ?? [];
-        if (in_array($userEmail, $disabledUsers)) {
+        // UPNs are case-insensitive, so compare them that way.
+        $disabledUsers = array_map('strtolower', $_ENV['DISABLED_USER_ALERTS'] ?? []);
+        if (in_array(strtolower($userEmail), $disabledUsers, true)) {
             return; // Do not send email
         }
 
@@ -218,6 +231,7 @@ class Mailer {
             $mail->isHTML(true);
             $subject = '';
             $body = '';
+            $alertRecord = null;
 
             $locationDisclaimer = "<div style=\"background-color: #f8fafc; border: 1px solid #cbd5e1; padding: 15px 20px; margin-top: 20px; font-size: 13px; color: #64748b;\"><strong>Note on Location Accuracy:</strong> The location is determined based on the IP address of the successful login as recorded by Microsoft and may not be perfectly accurate. Connecting or disconnecting from a VPN service can also trigger these alerts. <strong style=\"color: #0f2027;\">As long as you are aware of this recent login, no further action is required.</strong></div>";
 
@@ -256,8 +270,7 @@ class Mailer {
                     $body .= "<div style=\"margin-top: 20px; font-size: 12px; color: #94a3b8;\"><i>Note: A single recent sign-in may generate multiple detections if it is anomalous when compared against several different logins from the past 24 hours.</i></div>";
                     $body .= "</div>"; // End padding div
                     
-                    $logStmt = $db->prepare("INSERT INTO email_alerts (alert_log_id, compared_log_id, alert_type) VALUES (?, ?, ?)");
-                    $logStmt->execute([$currentLog['id'], $previousLog['id'], 'user_impossible_travel']);
+                    $alertRecord = [$currentLog['id'], $previousLog['id'], 'user_impossible_travel'];
                     break;
 
                 case 'region_change':
@@ -289,8 +302,7 @@ class Mailer {
                     $body .= "<div style=\"margin-top: 20px; font-size: 12px; color: #94a3b8;\"><i>Note: A single recent sign-in may generate multiple detections if it is anomalous when compared against several different logins from the past 24 hours.</i></div>";
                     $body .= "</div>"; // End padding div
                     
-                    $logStmt = $db->prepare("INSERT INTO email_alerts (alert_log_id, compared_log_id, alert_type) VALUES (?, ?, ?)");
-                    $logStmt->execute([$currentLog['id'], $previousLog['id'], 'user_region_change']);
+                    $alertRecord = [$currentLog['id'], $previousLog['id'], 'user_region_change'];
                     break;
 
                 case 'auth_device_change':
@@ -314,8 +326,7 @@ class Mailer {
                     $body .= "<p style=\"font-size: 13px; color: #64748b; margin-top: 15px;\">Note that selecting 'remember sign-in' or 'trust device/browser' may trigger a new added device on your account, which are automatically removed after a few days.</p>";
                     $body .= "</div>"; // End padding div
                     
-                    $logStmt = $db->prepare("INSERT INTO email_alerts (alert_log_id, compared_log_id, alert_type) VALUES (?, ?, ?)");
-                    $logStmt->execute([0, 0, 'user_auth_device_change']);
+                    $alertRecord = [0, 0, 'user_auth_device_change'];
                     break;
             }
 
@@ -329,6 +340,11 @@ class Mailer {
             $mail->Subject = $subject;
             $mail->Body = $body;
             $mail->send();
+
+            if ($alertRecord !== null) {
+                $logStmt = $db->prepare("INSERT INTO email_alerts (alert_log_id, compared_log_id, alert_type) VALUES (?, ?, ?)");
+                $logStmt->execute($alertRecord);
+            }
 
         } catch (Exception $e) {
             error_log("User Mailer Error for $userEmail: {$mail->ErrorInfo}");

@@ -13,6 +13,12 @@ session_save_path($session_path);
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
+if (empty($_SESSION['csrf_token'])) {
+    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+}
+function csrf_field(): string {
+    return '<input type="hidden" name="csrf_token" value="' . htmlspecialchars($_SESSION['csrf_token']) . '">';
+}
 // --- End Session Handling ---
 
 require_once __DIR__ . '/../vendor/autoload.php';
@@ -102,14 +108,24 @@ if (isset($_GET['logout'])) {
 if ($auth->check()) {
     // --- Handle Whitelist, Export, and Reprocess Actions via POST ---
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        if (!hash_equals($_SESSION['csrf_token'], (string)($_POST['csrf_token'] ?? ''))) {
+            $_SESSION['info_message'] = "Error: Your session form token was invalid. Please try again.";
+            header('Location: ' . BASE_PATH);
+            exit;
+        }
         if (isset($_POST['add_whitelist'])) {
-            if (!empty($_POST['ip_address'])) {
-                $stmt = $db->prepare("INSERT INTO ip_whitelist (ip_address, note) VALUES (?, ?)");
-                $stmt->execute([$_POST['ip_address'], $_POST['note']]);
-                $_SESSION['info_message'] = "IP address added to whitelist.";
-                header('Location: ' . BASE_PATH);
-                exit;
+            $ipToAdd = trim($_POST['ip_address'] ?? '');
+            if (filter_var($ipToAdd, FILTER_VALIDATE_IP) === false) {
+                $_SESSION['info_message'] = "Error: '" . $ipToAdd . "' is not a valid IP address.";
+            } else {
+                $stmt = $db->prepare("INSERT IGNORE INTO ip_whitelist (ip_address, note) VALUES (?, ?)");
+                $stmt->execute([$ipToAdd, $_POST['note'] ?? '']);
+                $_SESSION['info_message'] = $stmt->rowCount() > 0
+                    ? "IP address added to whitelist."
+                    : "IP address is already on the whitelist.";
             }
+            header('Location: ' . BASE_PATH);
+            exit;
         }
         if (isset($_POST['delete_whitelist'])) {
             if (!empty($_POST['whitelist_id'])) {
@@ -133,7 +149,8 @@ if ($auth->check()) {
                 case 'alerts_24hr':
                 case 'alerts_all':
                     fputcsv($output, ['User', 'Alert Type', 'Status', 'From Location', 'From Time', 'To Location', 'To Time', 'Speed (km/h)', 'Email Sent', 'Email Sent At'], ',', '"', $escape_char);
-                    $sql = "SELECT l.*, e.sent_at as email_sent_at FROM login_logs l LEFT JOIN email_alerts e ON l.id = e.alert_log_id AND l.previous_log_id = e.compared_log_id WHERE (l.is_impossible_travel = 1 OR l.is_region_change = 1)";
+                    // Match the consolidated alert of the same type as the row (impossible travel wins when both flags are set).
+                    $sql = "SELECT l.*, e.sent_at as email_sent_at FROM login_logs l LEFT JOIN email_alerts e ON e.alert_log_id = l.id AND e.alert_type = IF(l.is_impossible_travel = 1, 'impossible_travel', 'region_change') WHERE (l.is_impossible_travel = 1 OR l.is_region_change = 1)";
                     if ($exportType === 'alerts_24hr') {
                         $sql .= " AND l.login_time >= NOW() - INTERVAL 1 DAY";
                     }
@@ -144,7 +161,7 @@ if ($auth->check()) {
                         $prevStmt->execute([$row['previous_log_id']]);
                         $prevRow = $prevStmt->fetch(PDO::FETCH_ASSOC);
                         $alertType = $row['is_impossible_travel'] ? 'Impossible Travel' : 'Region Change';
-                        $csvRow = [$row['user_principal_name'], $alertType, $row['status'], ($prevRow['city'] ?? '') . ', ' . ($prevRow['region'] ?? '') . ', ' . ($prevRow['country'] ?? ''), $prevRow['login_time'] ?? '', ($row['city'] ?? '') . ', ' . ($row['region'] ?? '') . ', ' . ($row['country'] ?? ''), $row['login_time'], round($row['travel_speed_kph']), $row['email_sent_at'] ? 'Yes' : 'No', $row['email_sent_at'] ?? 'N/A'];
+                        $csvRow = [$row['user_principal_name'], $alertType, $row['status'], ($prevRow['city'] ?? '') . ', ' . ($prevRow['region'] ?? '') . ', ' . ($prevRow['country'] ?? ''), $prevRow['login_time'] ?? '', ($row['city'] ?? '') . ', ' . ($row['region'] ?? '') . ', ' . ($row['country'] ?? ''), $row['login_time'], $row['travel_speed_kph'] !== null ? round((float)$row['travel_speed_kph']) : '', $row['email_sent_at'] ? 'Yes' : 'No', $row['email_sent_at'] ?? 'N/A'];
                         fputcsv($output, $csvRow, ',', '"', $escape_char);
                     }
                     break;
@@ -205,16 +222,15 @@ if ($auth->check()) {
             header('Location: ' . BASE_PATH);
             exit;
         }
-    }
 
-    if (isset($_GET['trigger']) && $_GET['trigger'] === 'background') {
-        $logDir = __DIR__ . '/../logs-6Tnx-HLFW';
-        if (!is_dir($logDir)) {
-            if (!@mkdir($logDir, 0777, true) && !is_dir($logDir)) {
-                 $_SESSION['info_message'] = "Error: Could not create log directory at '$logDir'. Please check permissions.";
-                 header('Location: ' . BASE_PATH);
-                 exit;
-            }
+        if (isset($_POST['trigger_sync'])) {
+            $logDir = __DIR__ . '/../logs-6Tnx-HLFW';
+            if (!is_dir($logDir)) {
+                if (!@mkdir($logDir, 0777, true) && !is_dir($logDir)) {
+                     $_SESSION['info_message'] = "Error: Could not create log directory at '$logDir'. Please check permissions.";
+                     header('Location: ' . BASE_PATH);
+                     exit;
+                }
         }
         $logFile = $logDir . '/manual_' . date('Ymd-His') . '.log';
         $phpPath = trim(shell_exec('which php84'));
@@ -225,8 +241,9 @@ if ($auth->check()) {
         $_SESSION['info_message'] = "Background process triggered. Output is being logged to: " . basename($logFile);
         header('Location: ' . BASE_PATH);
         exit;
+        }
     }
-    
+
     $alertsStmt = $db->query("SELECT * FROM login_logs WHERE is_impossible_travel = 1 ORDER BY login_time DESC LIMIT 100");
     $regionChangeStmt = $db->query("SELECT * FROM login_logs WHERE is_region_change = 1 ORDER BY login_time DESC LIMIT 100");
     $deviceChangeStmt = $db->query("SELECT * FROM auth_device_changes WHERE change_time >= NOW() - INTERVAL 1 DAY ORDER BY change_time DESC");
@@ -277,13 +294,18 @@ if ($auth->check()) {
                             <span style="color: #64748b; font-style: italic;">Not generated</span>
                         <?php endif; ?>
                         <form method="POST" action="<?= BASE_PATH ?>" style="margin: 0; display: inline-block;">
+                            <?= csrf_field() ?>
                             <button type="submit" name="generate_api_token" style="padding: 4px 8px; font-size: 0.85em; background: #3b82f6; border: none; color: white; border-radius: 3px; cursor: pointer;">
                                 <?= empty($_ENV['API_TOKEN']) ? 'Generate' : 'Regenerate' ?>
                             </button>
                         </form>
                     </div>
-                    <a href="<?= BASE_PATH ?>?trigger=background" class="action-button">Manually Trigger Sync</a>
+                    <form method="POST" action="<?= BASE_PATH ?>">
+                        <?= csrf_field() ?>
+                        <button type="submit" name="trigger_sync" class="action-button">Manually Trigger Sync</button>
+                    </form>
                     <form method="POST" action="<?= BASE_PATH ?>" class="export-form">
+                        <?= csrf_field() ?>
                         <select name="export_type">
                             <option value="alerts_24hr">Export Alerts (Last 24 Hours)</option>
                             <option value="alerts_all">Export Alerts (All Time)</option>
@@ -295,6 +317,7 @@ if ($auth->check()) {
                         <button type="submit" name="export_data">Download Export</button>
                     </form>
                     <form method="POST" action="<?= BASE_PATH ?>" onsubmit="return confirm('WARNING: This will re-process all existing logs and may take a long time. Are you sure you want to continue?');">
+                        <?= csrf_field() ?>
                         <button type="submit" name="reprocess_logs" class="action-button reprocess-button">Reprocess All Logs</button>
                     </form>
                 </div>
@@ -352,6 +375,7 @@ if ($auth->check()) {
                 <section class="whitelist-manager">
                     <h2><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"></path></svg> IP Whitelist Management</h2>
                     <form method="POST" action="<?= BASE_PATH ?>" class="whitelist-form">
+                        <?= csrf_field() ?>
                         <input type="text" name="ip_address" placeholder="Enter IP Address" required>
                         <input type="text" name="note" placeholder="Note (e.g., Corporate VPN)">
                         <button type="submit" name="add_whitelist">Add to Whitelist</button>
@@ -366,7 +390,7 @@ if ($auth->check()) {
                                     <td><?= htmlspecialchars($row['note']) ?></td>
                                     <td><span class="utc-time" data-timestamp="<?= htmlspecialchars($row['created_at']) ?> UTC"><?= htmlspecialchars($row['created_at']) ?> UTC</span></td>
                                     <td>
-                                        <form method="POST" action="<?= BASE_PATH ?>" style="margin:0;"><input type="hidden" name="whitelist_id" value="<?= $row['id'] ?>"><button type="submit" name="delete_whitelist" class="delete-button">Delete</button></form>
+                                        <form method="POST" action="<?= BASE_PATH ?>" style="margin:0;"><?= csrf_field() ?><input type="hidden" name="whitelist_id" value="<?= $row['id'] ?>"><button type="submit" name="delete_whitelist" class="delete-button">Delete</button></form>
                                     </td>
                                 </tr>
                                 <?php endwhile; if($whitelistStmt && $whitelistStmt->rowCount() === 0): ?>
@@ -389,8 +413,8 @@ if ($auth->check()) {
                                     $prevStmt->execute([$row['previous_log_id']]);
                                     $prevRow = $prevStmt->fetch();
                                     
-                                    $emailStmt = $db->prepare("SELECT sent_at FROM email_alerts WHERE alert_log_id = ? AND compared_log_id = ? AND alert_type = 'impossible_travel'");
-                                    $emailStmt->execute([$row['id'], $row['previous_log_id']]);
+                                    $emailStmt = $db->prepare("SELECT sent_at FROM email_alerts WHERE alert_log_id = ? AND alert_type = 'impossible_travel' ORDER BY sent_at DESC LIMIT 1");
+                                    $emailStmt->execute([$row['id']]);
                                     $emailSent = $emailStmt->fetchColumn();
                                 ?>
                                 <tr class="alert-row">
@@ -425,8 +449,10 @@ if ($auth->check()) {
                                     $prevStmt->execute([$row['previous_log_id']]);
                                     $prevRow = $prevStmt->fetch();
 
-                                    $emailStmt = $db->prepare("SELECT sent_at FROM email_alerts WHERE alert_log_id = ? AND compared_log_id = ? AND alert_type = 'region_change'");
-                                    $emailStmt->execute([$row['id'], $row['previous_log_id']]);
+                                    // previous_log_id points at the impossible-travel comparison when both flags are set,
+                                    // so look the region-change email up by alert row and type only.
+                                    $emailStmt = $db->prepare("SELECT sent_at FROM email_alerts WHERE alert_log_id = ? AND alert_type = 'region_change' ORDER BY sent_at DESC LIMIT 1");
+                                    $emailStmt->execute([$row['id']]);
                                     $emailSent = $emailStmt->fetchColumn();
                                 ?>
                                 <tr class="region-change-row">
