@@ -57,5 +57,5 @@ return [
     // --- API Configuration ---
     // The Bearer token required to access the /api/reports.php endpoint.
     // Set to a strong, random string. If left blank, API access is disabled.
-    'API_TOKEN' => 'your_secure_api_token_here',
+    'API_TOKEN' => '',
 ];

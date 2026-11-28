@@ -16,8 +16,9 @@ foreach ($secrets as $key => $value) {
 header('Content-Type: application/json');
 
 // Get API Token from environment
-$apiToken = $_ENV['API_TOKEN'] ?? '';
-if (empty($apiToken)) {
+$apiToken = (string)($_ENV['API_TOKEN'] ?? '');
+// Treat the old template placeholder as unset so a copied template never grants access.
+if ($apiToken === '' || $apiToken === 'your_secure_api_token_here') {
     http_response_code(403);
     echo json_encode(['error' => 'API access is disabled.']);
     exit;
@@ -44,7 +45,7 @@ try {
     $sqlTravel = "
         SELECT l.user_principal_name, l.login_time, l.ip_address, l.city, l.country, l.travel_speed_kph, e.sent_at as email_sent_at
         FROM login_logs l
-        JOIN email_alerts e ON l.id = e.alert_log_id AND l.previous_log_id = e.compared_log_id
+        JOIN email_alerts e ON l.id = e.alert_log_id
         WHERE l.is_impossible_travel = 1
         AND e.alert_type = 'impossible_travel'
         AND e.sent_at >= NOW() - INTERVAL 1 DAY
@@ -60,7 +61,7 @@ try {
     $sqlRegion = "
         SELECT l.user_principal_name, l.login_time, l.ip_address, l.city, l.region, l.country, e.sent_at as email_sent_at
         FROM login_logs l
-        JOIN email_alerts e ON l.id = e.alert_log_id AND l.previous_log_id = e.compared_log_id
+        JOIN email_alerts e ON l.id = e.alert_log_id
         WHERE l.is_region_change = 1
         AND e.alert_type = 'region_change'
         AND e.sent_at >= NOW() - INTERVAL 1 DAY

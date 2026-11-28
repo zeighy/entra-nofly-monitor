@@ -47,15 +47,20 @@ class GraphHelper {
 
     /**
      * @param string $userId
-     * @return AuthenticationMethod[]
+     * @return AuthenticationMethod[]|null Null when the Graph request failed, so callers
+     *         can tell an API error apart from a user who has no methods.
      */
-    public function getAuthMethodsForUser(string $userId): array {
+    public function getAuthMethodsForUser(string $userId): ?array {
         try {
             $response = $this->graphServiceClient->users()->byUserId($userId)->authentication()->methods()->get()->wait();
+            if ($response === null) {
+                error_log("Graph API Error (getAuthMethodsForUser for $userId): empty response");
+                return null;
+            }
             return $response->getValue() ?? [];
         } catch (\Exception $e) {
             error_log("Graph API Error (getAuthMethodsForUser for $userId): " . $e->getMessage());
-            return [];
+            return null;
         }
     }
 

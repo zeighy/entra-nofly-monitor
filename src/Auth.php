@@ -21,7 +21,10 @@ class Auth {
         $user = $stmt->fetch();
 
         if ($user && password_verify($password, $user['password_hash'])) {
-            // This sets the session variable correctly.
+            // Issue a fresh session id to prevent session fixation.
+            session_regenerate_id(true);
+            // Rotate the CSRF token too, so one issued before login can't be reused.
+            $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
             $_SESSION['admin_id'] = $user['id'];
             $_SESSION['admin_username'] = $user['username'];
             return true;

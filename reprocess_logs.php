@@ -116,11 +116,12 @@ try {
 
         if ($isImpossibleTravel) {
             $previousLoginWasSuccessful = ($fastestPreviousLog['status'] === 'Success');
-            if ($loginWasSuccessful && $previousLoginWasSuccessful && !isIpWhitelisted($currentLog['ip_address'], $ipWhitelist)) {
+            $isWhitelisted = isIpWhitelisted($currentLog['ip_address'], $ipWhitelist) || isIpWhitelisted($fastestPreviousLog['ip_address'], $ipWhitelist);
+            if ($loginWasSuccessful && $previousLoginWasSuccessful && !$isWhitelisted) {
                 $incidentsForEmail[] = ['type' => 'impossible_travel', 'current_log' => array_merge($currentLog, ['travel_speed_kph' => $maxSpeedKph]), 'previous_log' => $fastestPreviousLog, 'speed' => $maxSpeedKph];
             }
         }
-        if ($shouldEmailForRegionChange && !isIpWhitelisted($currentLog['ip_address'], $ipWhitelist)) {
+        if ($shouldEmailForRegionChange && !isIpWhitelisted($currentLog['ip_address'], $ipWhitelist) && !isIpWhitelisted($regionChangePreviousLogForUi['ip_address'], $ipWhitelist)) {
              $incidentsForEmail[] = ['type' => 'region_change', 'current_log' => $currentLog, 'previous_log' => $regionChangePreviousLogForUi];
         }
     }
